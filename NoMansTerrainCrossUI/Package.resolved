@@ -1,5 +1,5 @@
 {
-  "originHash" : "b6a135a15c6945037d4c489a53d160668c5ed22414c90ad1746ef061ba839d84",
+  "originHash" : "99da0a5a8918078d14df5c71126739aa1a1720e0f4c3b283ec5f2e61e08d8060",
   "pins" : [
     {
       "identity" : "androidkit",
@@ -195,8 +195,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/gistya/viceroy.git",
       "state" : {
-        "revision" : "d85168048c0e844dd96e747522a36299a87b7642",
-        "version" : "1.0.0"
+        "revision" : "89e50c2c71d8ad0eedd4cd1bc072ec5a5e3fb7e7",
+        "version" : "1.1.1"
       }
     },
     {

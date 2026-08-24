@@ -28,6 +28,8 @@ struct NoMansTerrainCrossUIApp: App {
     @State var hasUnsavedChanges = false
     /// The terrain/folder awaiting a delete confirmation (nil when no dialog is up).
     @State var pendingDelete: Selection?
+    /// Non-nil when an Import Terrain Folder attempt failed — shown in an error alert.
+    @State var importError: String?
 
     init() {
         let loaded = TerrainStore.default().load()
@@ -60,6 +62,13 @@ struct NoMansTerrainCrossUIApp: App {
                 Button("Cancel") { pendingDelete = nil }
                 Button("Delete") { performDelete(deleteTarget) }
             }
+            // Import failure (bad/unparseable .MXML).
+            .alert(
+                importError ?? "Import failed",
+                isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })
+            ) {
+                Button("OK") { importError = nil }
+            }
         }
         .defaultSize(width: 1000, height: 680)
     }
@@ -71,9 +80,12 @@ struct NoMansTerrainCrossUIApp: App {
         HStack(spacing: 8) {
             Text("NoMansTerrain").font(.title2)
             Button("+ Terrain") { newBlankTerrain() }
-            Button("+ Folder") { newFolder() }
-            Button("🎲 New Set") { newRandomSet() }
-            Button("🏔 Base Set") { newBaseSet() }
+            FolderMenu(
+                onEmpty: { newFolder() },
+                onDefault: { newDefaultFolder() },
+                onRandom: { newRandomSet() },
+                onImport: { url in importFolder(from: url) }
+            )
             Button("💾 Save") { save() }.disabled(!hasUnsavedChanges)
             Spacer()
             if hasUnsavedChanges {
@@ -274,16 +286,16 @@ struct NoMansTerrainCrossUIApp: App {
         statusMessage = "Created \(folder.name)"
     }
 
-    /// Creates a set whose 31 slots hold the game's actual base terrains, loaded from the bundled
-    /// per-preset XML (mirrors the macOS "Fill with Preset"). `FileLoader` is an actor and the XML
+    /// Creates a folder whose 31 slots hold the game's actual stock terrains, loaded from the
+    /// bundled per-preset XML (the "Default Terrain Folder"). `FileLoader` is an actor and the XML
     /// parse is off the main thread, so load asynchronously and update state when done.
-    private func newBaseSet() {
+    private func newDefaultFolder() {
         let presets = TerrainPreset.all
         let setNumber = folders.count + 1
-        statusMessage = "Creating base set…"
+        statusMessage = "Creating default set…"
         Task {
             let loader = FileLoader()
-            var folder = StoredFolder.empty(name: "Base Set \(setNumber)")
+            var folder = StoredFolder.empty(name: "Default Set \(setNumber)")
             var loaded = 0
             for order in 0..<presets.count {
                 let preset = presets[order]
@@ -296,7 +308,46 @@ struct NoMansTerrainCrossUIApp: App {
             selection = .folder(folder.id)
             statusMessage = loaded == presets.count
                 ? "Created \(folder.name)"
-                : "Created \(folder.name) — \(loaded)/\(presets.count) base terrains loaded"
+                : "Created \(folder.name) — \(loaded)/\(presets.count) stock terrains loaded"
+        }
+    }
+
+    /// Imports a combined `voxelgeneratorsettings.MXML` into a new folder. Each entry is matched to
+    /// its game slot by base name; any extras fill the remaining empty slots in order. A file that
+    /// isn't a valid voxelgeneratorsettings document surfaces an error alert.
+    private func importFolder(from url: URL) {
+        statusMessage = "Importing…"
+        Task {
+            do {
+                let entries = try await FileLoader().loadCombinedSettings(from: url)
+                let presets = TerrainPreset.all
+                var folder = StoredFolder.empty(name: "Imported: \(url.deletingPathExtension().lastPathComponent)")
+
+                var usedOrders = Set<Int>()
+                var leftover: [NMSPropertySerializer.CombinedEntry] = []
+                for entry in entries {
+                    if let order = presets.firstIndex(where: { $0.fileBaseName.caseInsensitiveCompare(entry.name) == .orderedSame }) {
+                        folder.updateSlot(order) { $0.setSnapshot(min: entry.min, max: entry.max, label: entry.name) }
+                        usedOrders.insert(order)
+                    } else {
+                        leftover.append(entry)
+                    }
+                }
+                var extras = leftover.makeIterator()
+                for order in 0..<presets.count where !usedOrders.contains(order) {
+                    guard let entry = extras.next() else { break }
+                    folder.updateSlot(order) { $0.setSnapshot(min: entry.min, max: entry.max, label: entry.name) }
+                }
+
+                folders.append(folder)
+                hasUnsavedChanges = true
+                selection = .folder(folder.id)
+                statusMessage = "Imported \(entries.count) terrains from \(url.lastPathComponent)"
+            } catch {
+                statusMessage = ""
+                let reason = (error as? TerrainImportError)?.description ?? error.localizedDescription
+                importError = "Couldn’t import “\(url.lastPathComponent)”. \(reason)"
+            }
         }
     }
 
@@ -439,6 +490,37 @@ struct ExportButton: View {
                     onStatus("Exported \(export.entries.count) layers → \(url.path)")
                 } catch {
                     onStatus("Export failed: \(error)")
+                }
+            }
+        }
+    }
+}
+
+/// The toolbar "+ Folder" menu. A dedicated `View` so it can read the `chooseFile` environment
+/// action (only wired up inside a window's view tree) for Import Terrain Folder.
+struct FolderMenu: View {
+    @Environment(\.chooseFile) private var chooseFile
+    let onEmpty: () -> Void
+    let onDefault: () -> Void
+    let onRandom: () -> Void
+    let onImport: (URL) -> Void
+
+    var body: some View {
+        Menu("+ Folder") {
+            Button("Empty Terrain Folder") { onEmpty() }
+            Button("Default Terrain Folder") { onDefault() }
+            Button("Random Terrain Folder") { onRandom() }
+            Button("Import Terrain Folder…") {
+                Task {
+                    if let url = await chooseFile(
+                        title: "Import Terrain Folder",
+                        message: "Select a voxelgeneratorsettings .MXML file to import.",
+                        defaultButtonLabel: "Import",
+                        allowSelectingFiles: true,
+                        allowSelectingDirectories: false
+                    ) {
+                        onImport(url)
+                    }
                 }
             }
         }

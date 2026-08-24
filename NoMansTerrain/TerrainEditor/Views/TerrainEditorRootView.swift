@@ -1,6 +1,7 @@
 import NoMansTerrainCore
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #endif
@@ -23,6 +24,11 @@ struct TerrainEditorRootView: View {
     @State private var showBlankSheet = false
     @State private var showInsaneSheet = false
     @State private var searchText = ""
+
+    // Import Terrain Folder (a combined voxelgeneratorsettings .MXML).
+    @State private var showImportPicker = false
+    @State private var importError: String?
+    @State private var showImportError = false
 
     @State private var isExportingInsane = false
     @State private var insaneError: String?
@@ -102,6 +108,15 @@ struct TerrainEditorRootView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(insaneError ?? "Unknown error")
+        }
+        // Import Terrain Folder: pick any file, try to read it as a voxelgeneratorsettings .MXML.
+        .fileImporter(isPresented: $showImportPicker, allowedContentTypes: [.xml, .data]) { result in
+            if case .success(let url) = result { importFolder(from: url) }
+        }
+        .alert("Import Failed", isPresented: $showImportError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importError ?? "Unknown error")
         }
         .alert(
             "Rename Terrain",
@@ -203,7 +218,9 @@ struct TerrainEditorRootView: View {
                     Button("From Preset…", systemImage: "mountain.2") { showNewSheet = true }
                     Button("From Claude's Insane Terrain…", systemImage: "wand.and.stars") { showInsaneSheet = true }
                     Divider()
-                    Button("Folder", systemImage: "folder.badge.plus", action: createFolder)
+                    Button("Empty Terrain Folder", systemImage: "folder.badge.plus", action: createFolder)
+                    Button("Default Terrain Folder", systemImage: "square.grid.3x3.fill") { createDefaultFolder() }
+                    Button("Import Terrain Folder…", systemImage: "square.and.arrow.down") { showImportPicker = true }
                 } label: {
                     Label("New", systemImage: "plus")
                 }
@@ -438,6 +455,74 @@ struct TerrainEditorRootView: View {
         }
         try? modelContext.save()
         selection = .folder(folder.persistentModelID)
+    }
+
+    /// Creates a folder whose 31 slots hold the game's actual stock terrains, loaded from the
+    /// bundled per-preset XML. `FileLoader` is an actor and the XML parse is async, so build the
+    /// slots as each pair arrives, then persist and select.
+    private func createDefaultFolder() {
+        Task { @MainActor in
+            let loader = FileLoader()
+            let presets = TerrainPreset.all
+            let folder = TerrainSettingsFolder(name: "Default Set")
+            modelContext.insert(folder)
+            for order in 0..<presets.count {
+                let slot = TerrainSlot(presetOrder: order)
+                slot.folder = folder
+                if let pair = try? await loader.loadTerrainPair(preset: presets[order]) {
+                    slot.setSnapshot(min: pair.min, max: pair.max, label: presets[order].displayName)
+                }
+                modelContext.insert(slot)
+            }
+            try? modelContext.save()
+            selection = .folder(folder.persistentModelID)
+        }
+    }
+
+    /// Imports a combined `voxelgeneratorsettings.MXML` into a new folder: each entry is matched to
+    /// its game slot by base name, and any extras fill the remaining empty slots in order. A file
+    /// that isn't a valid voxelgeneratorsettings document surfaces the Import Failed alert.
+    private func importFolder(from url: URL) {
+        Task { @MainActor in
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let entries = try await FileLoader().loadCombinedSettings(from: url)
+                let presets = TerrainPreset.all
+                let folder = TerrainSettingsFolder(name: "Imported: \(url.deletingPathExtension().lastPathComponent)")
+                modelContext.insert(folder)
+
+                var slots: [Int: TerrainSlot] = [:]
+                for order in 0..<presets.count {
+                    let slot = TerrainSlot(presetOrder: order)
+                    slot.folder = folder
+                    modelContext.insert(slot)
+                    slots[order] = slot
+                }
+
+                var usedOrders = Set<Int>()
+                var leftover: [NMSPropertySerializer.CombinedEntry] = []
+                for entry in entries {
+                    if let order = presets.firstIndex(where: { $0.fileBaseName.caseInsensitiveCompare(entry.name) == .orderedSame }) {
+                        slots[order]?.setSnapshot(min: entry.min, max: entry.max, label: entry.name)
+                        usedOrders.insert(order)
+                    } else {
+                        leftover.append(entry)
+                    }
+                }
+                var extras = leftover.makeIterator()
+                for order in 0..<presets.count where !usedOrders.contains(order) {
+                    guard let entry = extras.next() else { break }
+                    slots[order]?.setSnapshot(min: entry.min, max: entry.max, label: entry.name)
+                }
+
+                try? modelContext.save()
+                selection = .folder(folder.persistentModelID)
+            } catch {
+                importError = "Couldn’t import “\(url.lastPathComponent)”. \((error as? TerrainImportError)?.description ?? error.localizedDescription)"
+                showImportError = true
+            }
+        }
     }
 
     private func deleteFolders(at offsets: IndexSet) {

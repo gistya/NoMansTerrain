@@ -796,6 +796,42 @@ struct NoMansTerrainTests {
         #expect(mn.features.river.regionSize >= 10 && mx.features.river.regionSize <= 4000)
     }
 
+    // MARK: - Combined settings reader (Import Terrain Folder)
+
+    @Test
+    func combinedSettingsReaderRoundTripsAndRejectsBadFiles() async throws {
+        let fileLoader = FileLoader()
+        let preset = try #require(try await fileLoader.availablePresets().first)
+        let pair = try await fileLoader.loadTerrainPair(preset: preset)
+
+        // Write a 2-entry combined file, then read it back through the new reader.
+        let entries = [
+            NMSPropertySerializer.CombinedEntry(name: "Alpha", min: pair.min, max: pair.max),
+            NMSPropertySerializer.CombinedEntry(name: "Beta", min: pair.max, max: pair.min),
+        ]
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("combined-\(UUID().uuidString).MXML")
+        try NMSPropertySerializer.writeCombined(entries, to: url)
+
+        let read = try await fileLoader.loadCombinedSettings(from: url)
+        #expect(read.count == 2)
+        #expect(Set(read.map(\.name)) == ["Alpha", "Beta"])
+        let alpha = try #require(read.first { $0.name == "Alpha" })
+        // Values survive the round trip (serializer writes %.6f, so compare with tolerance).
+        #expect(abs(alpha.min.seaLevel - pair.min.seaLevel) < 0.001)
+        #expect(abs(alpha.max.noiseLayers.base.height - pair.max.noiseLayers.base.height) < 0.001)
+
+        // A file that isn't a cTkVoxelGeneratorSettingsArray is rejected.
+        await #expect(throws: TerrainImportError.self) {
+            _ = try await fileLoader.parseCombinedSettings(
+                "<Data template=\"cSomethingElse\"><Property name=\"X\" value=\"Y\"/></Data>")
+        }
+        // Non-XML is rejected too.
+        await #expect(throws: TerrainImportError.self) {
+            _ = try await fileLoader.parseCombinedSettings("this is not xml at all")
+        }
+    }
+
     // MARK: - Portable JSON store (Windows/Linux SwiftData replacement)
 
     @Test
