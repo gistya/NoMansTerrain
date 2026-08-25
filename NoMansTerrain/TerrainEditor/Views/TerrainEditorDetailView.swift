@@ -128,7 +128,7 @@ struct TerrainEditorDetailView: View {
     @AppStorage("terrainLockRegionMix") private var lockRegionMix = false
 
     private enum TerrainEditorSection: String, CaseIterable, Identifiable {
-        case general, noiseLayers, gridLayers, features, caves, regions
+        case general, noiseLayers, gridLayers, features, caves, regions, spreadsheet
 
         var id: String { rawValue }
 
@@ -140,6 +140,7 @@ struct TerrainEditorDetailView: View {
             case .features: "Features"
             case .caves: "Caves"
             case .regions: "Regions"
+            case .spreadsheet: "Spreadsheet"
             }
         }
     }
@@ -309,6 +310,8 @@ struct TerrainEditorDetailView: View {
             )
         case .regions:
             RegionMaskEditorView(session: session)
+        case .spreadsheet:
+            TerrainSpreadsheetView(session: session)
         }
     }
 

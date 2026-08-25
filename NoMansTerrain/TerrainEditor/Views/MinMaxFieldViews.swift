@@ -179,13 +179,33 @@ struct MinMaxDoubleField: View {
                 valueColumn(title: "Max File", isMinColumn: false)
             }
 
-            Text("Valid: \(range.lowerBound, format: .number.precision(.fractionLength(2))) – \(range.upperBound, format: .number.precision(.fractionLength(2)))")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("Valid: \(range.lowerBound, format: .number.precision(.fractionLength(2))) – \(range.upperBound, format: .number.precision(.fractionLength(2)))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                // Shown when a value has been pushed past the documented safe range (e.g. from
+                // the Spreadsheet tab); snaps both back inside it.
+                if isOutOfSafeRange {
+                    Button("Reset to safe range") { resetToSafeRange() }
+                        .font(.caption2)
+                        .buttonStyle(.borderless)
+                }
+            }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(label), min \(minValue), max \(maxValue)")
+    }
+
+    private var isOutOfSafeRange: Bool {
+        minValue < range.lowerBound || maxValue > range.upperBound
+            || minValue > range.upperBound || maxValue < range.lowerBound
+    }
+
+    private func resetToSafeRange() {
+        minValue = Swift.min(Swift.max(minValue, range.lowerBound), range.upperBound)
+        maxValue = Swift.min(Swift.max(maxValue, range.lowerBound), range.upperBound)
+        if minValue > maxValue { maxValue = minValue }
     }
 
     @ViewBuilder
@@ -270,13 +290,31 @@ struct MinMaxIntField: View {
                 intColumn(title: "Max File", value: $maxValue, isMinColumn: false)
             }
 
-            Text("Valid: \(range.lowerBound) – \(range.upperBound)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("Valid: \(range.lowerBound) – \(range.upperBound)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if isOutOfSafeRange {
+                    Button("Reset to safe range") { resetToSafeRange() }
+                        .font(.caption2)
+                        .buttonStyle(.borderless)
+                }
+            }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(label), min \(minValue), max \(maxValue)")
+    }
+
+    private var isOutOfSafeRange: Bool {
+        minValue < range.lowerBound || maxValue > range.upperBound
+            || minValue > range.upperBound || maxValue < range.lowerBound
+    }
+
+    private func resetToSafeRange() {
+        minValue = Swift.min(Swift.max(minValue, range.lowerBound), range.upperBound)
+        maxValue = Swift.min(Swift.max(maxValue, range.lowerBound), range.upperBound)
+        if minValue > maxValue { maxValue = minValue }
     }
 
     @ViewBuilder

@@ -796,6 +796,49 @@ struct NoMansTerrainTests {
         #expect(mn.features.river.regionSize >= 10 && mx.features.river.regionSize <= 4000)
     }
 
+    // MARK: - Spreadsheet column registry
+
+    @Test
+    func spreadsheetRegistryResolvesColumnsPerModel() async throws {
+        // 26 rows, in order, flat.
+        #expect(TerrainSpreadsheet.rows.count == 26)
+        #expect(TerrainSpreadsheet.rows.first?.name == "Base")
+        #expect(TerrainSpreadsheet.rows.last?.name == "Tunnel")
+
+        // Column ids are unique (no duplicate VoxelType etc.).
+        let ids = TerrainSpreadsheet.columns.map(\.id)
+        #expect(Set(ids).count == ids.count)
+
+        let noise = try #require(TerrainSpreadsheet.rows.first { $0.id == "noise.base" })
+        let grid = try #require(TerrainSpreadsheet.rows.first { $0.id == "grid.small" })
+        let feature = try #require(TerrainSpreadsheet.rows.first { $0.id == "feature.river" })
+
+        func col(_ id: String) throws -> SpreadsheetColumn {
+            try #require(TerrainSpreadsheet.columns.first { $0.id == id })
+        }
+        // Shared field → present in all three model kinds (one column).
+        #expect(try col("voxelType").cell(for: noise.base) != nil)
+        #expect(try col("voxelType").cell(for: grid.base) != nil)
+        #expect(try col("voxelType").cell(for: feature.base) != nil)
+        // Model-specific fields → present only where the field exists (grayed elsewhere).
+        #expect(try col("regionGain").cell(for: noise.base) != nil)
+        #expect(try col("regionGain").cell(for: grid.base) == nil)
+        #expect(try col("turbActive").cell(for: grid.base) != nil)
+        #expect(try col("turbActive").cell(for: noise.base) == nil)
+        #expect(try col("ratio").cell(for: feature.base) != nil)
+        #expect(try col("ratio").cell(for: noise.base) == nil)
+
+        // A resolved cell key path actually addresses the right nested field, with no clamp.
+        let pair = try await FileLoader().loadTerrainPair(preset: #require(try await FileLoader().availablePresets().first))
+        var data = pair.min
+        if case .double(let kp)? = try col("regionRatio").cell(for: noise.base) {
+            data[keyPath: kp] = 999.0 // far past the safe range — allowed
+            #expect(data.noiseLayers.base.regionRatio == 999.0)
+        } else {
+            Issue.record("regionRatio should resolve to a double cell for a noise row")
+        }
+    }
+
     // MARK: - Combined settings reader (Import Terrain Folder)
 
     @Test
