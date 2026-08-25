@@ -22,6 +22,27 @@ struct TerrainFolderGridView: View {
     @State private var exportURLs: [URL] = []
     @State private var showShareSheet = false
 
+    /// The slot currently open in the in-place editor, carrying its already-decoded terrain.
+    ///
+    /// The decode is deliberately NOT done in the view body: `TerrainSlot.resolvedMin/Max` run a
+    /// full `JSONDecoder` pass over the whole multi-kilobyte terrain, and a
+    /// `.navigationDestination` content closure is re-evaluated on every body pass of this view —
+    /// including the ones triggered by the editor's own autosave writing back to the slot. That
+    /// made every keystroke in the pushed editor cost two whole-terrain JSON decodes.
+    @State private var editing: EditTarget?
+    /// A pending drag-in awaiting the user's Move-vs-Copy choice.
+    @State private var pendingAssign: PendingAssign?
+
+    private struct PendingAssign: Identifiable {
+        let order: Int
+        let terrainID: PersistentIdentifier
+        var id: Int { order }
+    }
+    private struct EditTarget: Identifiable, Hashable {
+        let order: Int
+        var id: Int { order }
+    }
+
     /// When on, randomly-filled slots get every layer's LOD pinned to max instead of a
     /// random LOD (low LODs cause major in-game issues). Mirrors the editor's toggle.
     @AppStorage("terrainLockLODMax") private var lockLODMax = false
@@ -33,25 +54,25 @@ struct TerrainFolderGridView: View {
     private let columns = [GridItem(.adaptive(minimum: 210), spacing: 12)]
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            ScrollView {
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(folder.orderedSlots) { slot in
-                        TerrainSlotCell(
-                            slot: slot,
-                            onDrop: { handleDrop($0, into: slot) },
-                            onConvert: { mutate { slot.convertToSnapshot() } },
-                            onSaveToLibrary: { saveToLibrary(slot) },
-                            onClear: { mutate { slot.clear() } }
-                        )
+        // Deliberately NOT a NavigationStack + .navigationDestination. Pushing the editor into
+        // a nav stack nested inside the split view's detail column drove AppKit into a
+        // per-display-cycle relayout of the whole window. A plain content swap gives the same
+        // full-size, resizable editor with a back button and no navigation machinery.
+        Group {
+            if let target = editing, let terrain = slot(target.order)?.terrain {
+                SlotEditorView(terrain: terrain, catalog: catalog)
+                    .toolbar {
+                        ToolbarItem(placement: .navigation) {
+                            Button { editing = nil } label: { Label("Back", systemImage: "chevron.left") }
+                                .help("Back to \(folder.name)")
+                        }
                     }
-                }
-                .padding()
+            } else {
+                gridPane
+                    .navigationTitle(folder.name)
+                    .toolbar { toolbarContent }
             }
         }
-        .navigationTitle(folder.name)
-        .toolbar { toolbarContent }
         .overlay { if isWorking { TerrainLoadingOverlay(message: workMessage) } }
         .sheet(isPresented: $showShareSheet) {
             TerrainShareSheet(urls: exportURLs)
@@ -62,7 +83,46 @@ struct TerrainFolderGridView: View {
         } message: {
             Text(errorMessage ?? "Unknown error")
         }
+        // Dragging a sidebar terrain onto a slot asks whether to move or copy it.
+        .confirmationDialog(
+            "Add terrain to this slot",
+            isPresented: Binding(get: { pendingAssign != nil }, set: { if !$0 { pendingAssign = nil } }),
+            presenting: pendingAssign
+        ) { pending in
+            Button("Copy Here") { assign(pending, move: false) }
+            Button("Move Here") { assign(pending, move: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Copy keeps it in the sidebar as a separate terrain. Move removes it from the sidebar so it lives only in this folder. Either way the folder copy and the sidebar copy edit independently.")
+        }
         .task { await catalog.loadIfNeeded() }
+    }
+
+    private var gridPane: some View {
+        VStack(spacing: 0) {
+            header
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(folder.orderedSlots) { slot in
+                        TerrainSlotCell(
+                            slot: slot,
+                            onEdit: { beginEditing(slot) },
+                            onAssign: { requestAssign($0, to: slot.presetOrder) },
+                            onSaveToLibrary: { saveToLibrary(slot) },
+                            onClear: { mutate { slot.clear() } }
+                        )
+                    }
+                }
+                .padding()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func slotEditor(for target: EditTarget) -> some View {
+        if let terrain = slot(target.order)?.terrain {
+            SlotEditorView(terrain: terrain, catalog: catalog)
+        }
     }
 
     private var header: some View {
@@ -111,22 +171,44 @@ struct TerrainFolderGridView: View {
         try? modelContext.save()
     }
 
-    private func handleDrop(_ item: TerrainDragItem, into slot: TerrainSlot) {
-        guard let terrain = modelContext.model(for: item.terrainID) as? TerrainSetting else { return }
-        mutate { slot.link(to: terrain) }
+    private func slot(_ order: Int) -> TerrainSlot? {
+        folder.slots.first { $0.presetOrder == order }
     }
 
+    /// A terrain was dragged onto a slot — ask whether to Move or Copy it.
+    private func requestAssign(_ item: TerrainDragItem, to order: Int) {
+        pendingAssign = PendingAssign(order: order, terrainID: item.terrainID)
+    }
+
+    /// Puts the dragged terrain in the slot. "Move" hands the folder the very object (it
+    /// leaves the sidebar because the sidebar lists only unowned terrains); "Copy" hands it an
+    /// independent duplicate. Either way the folder owns one terrain and the two edit apart.
+    private func assign(_ pending: PendingAssign, move: Bool) {
+        guard let terrain = modelContext.model(for: pending.terrainID) as? TerrainSetting,
+              let slot = slot(pending.order) else { return }
+        slot.adopt(move ? terrain : terrain.makeCopy())
+        try? modelContext.save()
+    }
+
+    /// Opens the in-place slot editor. An empty slot is seeded with the safe-default base so
+    /// there is something to edit; a legacy slot is migrated to an owned terrain first.
+    ///
+    /// Nothing is decoded here — the editor binds to the slot's `TerrainSetting` directly.
+    private func beginEditing(_ slot: TerrainSlot) {
+        slot.migrateLegacyStorageIfNeeded()
+        if !slot.isFilled {
+            guard let gmin = catalog.globalMin, let gmax = catalog.globalMax else { return }
+            slot.setSnapshot(min: gmin, max: gmax, label: slot.preset?.displayName ?? "Custom")
+        }
+        try? modelContext.save()
+        guard slot.terrain != nil else { return }
+        editing = EditTarget(order: slot.presetOrder)
+    }
+
+    /// Copies the slot's terrain into the sidebar library, leaving the folder's own copy alone.
     private func saveToLibrary(_ slot: TerrainSlot) {
-        guard let min = slot.resolvedMin, let max = slot.resolvedMax else { return }
-        let name = slot.isFilled ? slot.displayLabel : "Saved Slot"
-        let setting = TerrainSetting(
-            name: name,
-            preset: slot.preset ?? TerrainPreset(kind: .floatingIslands, category: .standard),
-            min: TerrainMin(min: min),
-            max: TerrainMax(max: max),
-            isCustom: true
-        )
-        modelContext.insert(setting)
+        guard let terrain = slot.terrain else { return }
+        modelContext.insert(terrain.makeCopy())
         try? modelContext.save()
     }
 
@@ -225,8 +307,10 @@ struct TerrainFolderGridView: View {
 
 private struct TerrainSlotCell: View {
     let slot: TerrainSlot
-    let onDrop: (TerrainDragItem) -> Void
-    let onConvert: () -> Void
+    /// Double-click (or the Edit menu item) opens the slot for in-place editing.
+    let onEdit: () -> Void
+    /// A terrain was dragged in — parent decides Move vs Copy.
+    let onAssign: (TerrainDragItem) -> Void
     let onSaveToLibrary: () -> Void
     let onClear: () -> Void
 
@@ -241,7 +325,7 @@ private struct TerrainSlotCell: View {
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .foregroundStyle(slot.isFilled ? Color.accentColor : .secondary)
-                Text(slot.displayLabel)
+                Text(slot.isFilled ? slot.displayLabel : "Empty — double-click to edit")
                     .font(.caption)
                     .foregroundStyle(slot.isFilled ? .primary : .secondary)
                     .lineLimit(1)
@@ -249,6 +333,7 @@ private struct TerrainSlotCell: View {
         }
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
         .padding(10)
+        .contentShape(Rectangle())
         .background(
             (isTargeted ? Color.accentColor.opacity(0.18) : Color.gray.opacity(0.10)),
             in: RoundedRectangle(cornerRadius: 10)
@@ -260,27 +345,50 @@ private struct TerrainSlotCell: View {
                     style: StrokeStyle(lineWidth: 1, dash: slot.isFilled ? [] : [4])
                 )
         }
+        // Double-click opens the in-place editor (no need to save it to the sidebar first).
+        .onTapGesture(count: 2) { onEdit() }
         .dropDestination(for: TerrainDragItem.self) { items, _ in
             guard let first = items.first else { return false }
-            onDrop(first)
+            onAssign(first)
             return true
         } isTargeted: { isTargeted = $0 }
         .contextMenu {
-            if slot.isLinked {
-                Button("Convert to Snapshot Copy", systemImage: "camera", action: onConvert)
-            }
+            Button("Edit…", systemImage: "pencil", action: onEdit)
             if slot.isFilled {
                 Button("Save to Library", systemImage: "tray.and.arrow.down", action: onSaveToLibrary)
                 Button("Clear Slot", systemImage: "xmark.circle", role: .destructive, action: onClear)
             }
         }
+        .help("Double-click to edit this slot")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(slot.preset?.displayName ?? "Slot"): \(slot.displayLabel)")
+        .accessibilityAddTraits(.isButton)
     }
 
     private var icon: String {
-        if slot.isLinked { return "link" }
-        if slot.isSnapshot { return "camera" }
+        if slot.isFilled { return "mountain.2.fill" }
         return "plus.circle.dashed"
+    }
+}
+
+/// The in-place editor for a folder slot. Pushed into the folder's navigation stack, so it is a
+/// standard full-size, resizable editor with a back button.
+///
+/// It is bound to the slot's single `TerrainSetting` and uses the ordinary `existingSetting`
+/// autosave path, exactly as the sidebar editor does. Nothing here touches the folder, so a
+/// keystroke no longer invalidates 31 slots.
+private struct SlotEditorView: View {
+    let terrain: TerrainSetting
+    let catalog: TerrainLimitsCatalog
+    @State private var session: TerrainEditorSession
+
+    init(terrain: TerrainSetting, catalog: TerrainLimitsCatalog) {
+        self.terrain = terrain
+        self.catalog = catalog
+        _session = State(initialValue: TerrainEditorSession.fromSetting(terrain))
+    }
+
+    var body: some View {
+        TerrainEditorDetailView(session: session, catalog: catalog, existingSetting: terrain)
     }
 }

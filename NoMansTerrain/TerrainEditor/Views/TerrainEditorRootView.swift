@@ -51,9 +51,13 @@ struct TerrainEditorRootView: View {
     /// Mirrors the editor / folder-grid toggle.
     @AppStorage("terrainLockLODMax") private var lockLODMax = false
 
+    /// Terrains owned by a folder slot are not library items, so they never appear here —
+    /// that is what keeps a folder's private copy out of the sidebar.
+    private var librarySettings: [TerrainSetting] { savedSettings.filter(\.isLibraryTerrain) }
+
     private var filteredSettings: [TerrainSetting] {
-        guard !searchText.isEmpty else { return savedSettings }
-        return savedSettings.filter {
+        guard !searchText.isEmpty else { return librarySettings }
+        return librarySettings.filter {
             $0.name.localizedStandardContains(searchText)
                 || $0.preset.displayName.localizedStandardContains(searchText)
         }
@@ -422,7 +426,7 @@ struct TerrainEditorRootView: View {
 
     private func uniqueCopyName(for name: String) -> String {
         let base = "\(name) copy"
-        let existing = Set(savedSettings.map(\.name))
+        let existing = Set(librarySettings.map(\.name))
         guard existing.contains(base) else { return base }
         var index = 2
         while existing.contains("\(base) \(index)") { index += 1 }

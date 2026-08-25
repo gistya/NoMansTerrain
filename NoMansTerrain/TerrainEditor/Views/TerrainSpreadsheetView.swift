@@ -1,33 +1,100 @@
 import NoMansTerrainCore
 import SwiftUI
 
+/// Cached, derived state for the spreadsheet's column selection.
+///
+/// Everything here used to be recomputed *inside the view body* — which meant it ran again for
+/// every row realized during a scroll, i.e. many times per frame:
+///
+/// * the visible-ID set was re-parsed from the persisted comma-separated string on every access
+///   (and the sidebar touched it once per toggle, ~100 times per render),
+/// * the visible-column list re-filtered the whole ~100-entry registry,
+/// * the sidebar's group list re-filtered the registry once *per group*,
+/// * every cell re-resolved its key path through `SpreadsheetColumn.cell(for:)`, and
+///   `WritableKeyPath.appending(path:)` **allocates**, so scrolling allocated key paths by the
+///   hundred per frame.
+///
+/// All of it depends only on which columns are ticked, so it is computed once per selection
+/// change and read straight out of storage afterwards.
+@MainActor
+@Observable
+final class SpreadsheetColumnSelection {
+    private static let storageKey = "terrainSpreadsheetColumns"
+
+    static let nameWidth: CGFloat = 132
+    static let typeWidth: CGFloat = 86
+
+    /// Registry columns bucketed by group, in display order — fixed for the life of the app.
+    static let groups: [Group] = TerrainSpreadsheet.groupOrder.compactMap { name in
+        let cols = TerrainSpreadsheet.columns.filter { $0.group == name }
+        return cols.isEmpty ? nil : Group(id: name, columns: cols)
+    }
+
+    struct Group: Identifiable {
+        let id: String
+        let columns: [SpreadsheetColumn]
+    }
+
+    private(set) var visibleIDs: Set<String>
+
+    /// Visible columns in registry order.
+    private(set) var columns: [SpreadsheetColumn] = []
+
+    /// `resolvedCells[rowIndex][columnIndex]` — the concrete key-path cell for that row's model,
+    /// or nil when the field doesn't exist there. Resolved once, never per render.
+    private(set) var resolvedCells: [[SpreadsheetCell?]] = []
+
+    /// Per-column width, parallel to `columns` (avoids a switch per cell per frame).
+    private(set) var widths: [CGFloat] = []
+
+    init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.storageKey) {
+            visibleIDs = raw.isEmpty ? [] : Set(raw.split(separator: ",").map(String.init))
+        } else {
+            visibleIDs = TerrainSpreadsheet.defaultVisibleColumnIDs
+        }
+        rebuild()
+    }
+
+    func isVisible(_ id: String) -> Bool { visibleIDs.contains(id) }
+
+    func setVisible(_ id: String, _ on: Bool) {
+        if on { visibleIDs.insert(id) } else { visibleIDs.remove(id) }
+        rebuild()
+        // Persist in registry order so the selection round-trips predictably.
+        UserDefaults.standard.set(columns.map(\.id).joined(separator: ","), forKey: Self.storageKey)
+    }
+
+    private func rebuild() {
+        columns = TerrainSpreadsheet.columns.filter { visibleIDs.contains($0.id) }
+        resolvedCells = TerrainSpreadsheet.rows.map { row in
+            columns.map { $0.cell(for: row.base) }
+        }
+        widths = columns.map(Self.width)
+    }
+
+    private static func width(_ col: SpreadsheetColumn) -> CGFloat {
+        switch col.kind {
+        case .bool: 60
+        case .int: 88
+        case .double: 96
+        case .string: 154
+        case .choice: 154
+        }
+    }
+}
+
 /// The "Spreadsheet" tab: a flat, spreadsheet-like grid of all 26 layers (rows) against a
 /// customizable set of fields (columns). Every field of every layer model is available; the
-/// visible columns are chosen with the ≡ button. Each visible field is two columns — its Min
-/// and Max value. Cells for a field absent from a row's model are grayed out. Values here are
-/// edited *without* the safe-range clamp — any Double / 64-bit Int is accepted, so you can
-/// deliberately push a field past its documented bounds.
+/// visible columns are chosen in the slide-out column sidebar. Each visible field is two columns
+/// — its Min and Max value. Cells for a field absent from a row's model are grayed out. Values
+/// here are edited *without* the safe-range clamp — any Double / 64-bit Int is accepted, so you
+/// can deliberately push a field past its documented bounds.
 struct TerrainSpreadsheetView: View {
     @Bindable var session: TerrainEditorSession
 
-    /// Visible field-column IDs, persisted as a comma-separated list.
-    @AppStorage("terrainSpreadsheetColumns")
-    private var visibleColumnsRaw = TerrainSpreadsheet.defaultVisibleColumnIDs.sorted().joined(separator: ",")
-
-    @State private var showColumnPicker = false
-
-    // Column widths.
-    private let nameWidth: CGFloat = 132
-    private let typeWidth: CGFloat = 86
-
-    private var visibleIDs: Set<String> {
-        Set(visibleColumnsRaw.split(separator: ",").map(String.init))
-    }
-
-    /// Columns to show, in registry order.
-    private var visibleColumns: [SpreadsheetColumn] {
-        TerrainSpreadsheet.columns.filter { visibleIDs.contains($0.id) }
-    }
+    @State private var selection = SpreadsheetColumnSelection()
+    @State private var showColumnSidebar = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -35,17 +102,26 @@ struct TerrainSpreadsheetView: View {
             grid
         }
         .padding(.top, 8)
-        .popover(isPresented: $showColumnPicker, arrowEdge: .top) {
-            columnPicker
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // The picker floats ABOVE the grid rather than sharing an `HStack` with it. As a sibling
+        // it had to negotiate width with the grid's horizontal `ScrollView` on every layout pass
+        // — two flexible scroll views fighting over the same axis — and that is what locked the
+        // app up the instant the panel appeared. As an overlay the grid's width never changes, so
+        // opening the panel costs the grid nothing at all.
+        .overlay(alignment: .trailing) {
+            if showColumnSidebar {
+                SpreadsheetColumnSidebar(selection: selection) { showColumnSidebar = false }
+                    .frame(width: 300)
+            }
         }
     }
 
     private var controls: some View {
         HStack {
             Button {
-                showColumnPicker = true
+                showColumnSidebar.toggle()
             } label: {
-                Label("Columns", systemImage: "line.3.horizontal")
+                Label("Columns", systemImage: "sidebar.right")
             }
             Text("Editing here ignores the safe range — any value is allowed.")
                 .font(.caption)
@@ -57,15 +133,27 @@ struct TerrainSpreadsheetView: View {
 
     // MARK: - Grid
 
+    /// Frozen header above a vertically-scrolling body, the whole thing side-scrolling as one
+    /// unit.
+    ///
+    /// This is deliberately NOT a single two-axis `ScrollView` with nested `LazyHStack` rows —
+    /// that was tried and reverted; nested lazy stacks inside a two-axis scroll re-measure badly
+    /// and were slower than the plain nested-scroll layout.
+    ///
+    /// The two Min/Max snapshots are read **once here** rather than per cell. Reading through
+    /// `session.minDataBinding.wrappedValue` in each cell copied the entire multi-kilobyte
+    /// `TkVoxelGeneratorData` just to pull one Double out of it.
     private var grid: some View {
-        ScrollView(.horizontal) {
+        let minSnapshot = session.minData
+        let maxSnapshot = session.maxData
+        return ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 0) {
                 headerRow          // frozen vertically (sits above the vertical scroll)
                 Divider()
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(TerrainSpreadsheet.rows) { row in
-                            rowView(row)
+                        ForEach(TerrainSpreadsheet.rows.indices, id: \.self) { r in
+                            rowView(r, min: minSnapshot, max: maxSnapshot)
                             Divider()
                         }
                     }
@@ -77,32 +165,38 @@ struct TerrainSpreadsheetView: View {
 
     private var headerRow: some View {
         HStack(spacing: 0) {
-            headerCell("Layer", width: nameWidth, align: .leading)
-            headerCell("Layer Type", width: typeWidth, align: .leading)
-            ForEach(visibleColumns) { col in
-                headerCell("\(col.title) (Min)", width: width(col))
-                headerCell("\(col.title) (Max)", width: width(col))
+            headerCell("Layer", width: SpreadsheetColumnSelection.nameWidth, align: .leading)
+            headerCell("Layer Type", width: SpreadsheetColumnSelection.typeWidth, align: .leading)
+            ForEach(selection.columns.indices, id: \.self) { c in
+                let w = selection.widths[c]
+                headerCell("\(selection.columns[c].title) (Min)", width: w)
+                headerCell("\(selection.columns[c].title) (Max)", width: w)
             }
         }
         .padding(.vertical, 4)
     }
 
-    private func rowView(_ row: SpreadsheetRow) -> some View {
-        HStack(spacing: 0) {
+    private func rowView(
+        _ r: Int,
+        min minData: TkVoxelGeneratorData,
+        max maxData: TkVoxelGeneratorData
+    ) -> some View {
+        let row = TerrainSpreadsheet.rows[r]
+        let cells = selection.resolvedCells[r]
+        return HStack(spacing: 0) {
             Text(row.name)
                 .font(.subheadline.weight(.medium))
-                .frame(width: nameWidth, alignment: .leading)
+                .frame(width: SpreadsheetColumnSelection.nameWidth, alignment: .leading)
             Text(row.section.spreadsheetTypeLabel)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: typeWidth, alignment: .leading)
-            ForEach(visibleColumns) { col in
-                cell(col, row: row, limit: .min)
-                cell(col, row: row, limit: .max)
+                .frame(width: SpreadsheetColumnSelection.typeWidth, alignment: .leading)
+            ForEach(cells.indices, id: \.self) { c in
+                cell(cells[c], width: selection.widths[c], snapshot: minData, limit: .min)
+                cell(cells[c], width: selection.widths[c], snapshot: maxData, limit: .max)
             }
         }
         .padding(.vertical, 3)
-        .padding(.horizontal, 2)
         .background(row.section.spreadsheetTint)
     }
 
@@ -110,69 +204,77 @@ struct TerrainSpreadsheetView: View {
 
     private enum Limit { case min, max }
 
+    /// Binding used only to *commit* an edit — never to read a value during rendering.
     private func binding(_ limit: Limit) -> Binding<TkVoxelGeneratorData> {
         limit == .min ? session.minDataBinding : session.maxDataBinding
     }
 
     @ViewBuilder
-    private func cell(_ col: SpreadsheetColumn, row: SpreadsheetRow, limit: Limit) -> some View {
-        let w = width(col)
-        if let resolved = col.cell(for: row.base) {
-            editor(resolved, limit: limit).frame(width: w).padding(.horizontal, 2)
+    private func cell(
+        _ resolved: SpreadsheetCell?,
+        width w: CGFloat,
+        snapshot: TkVoxelGeneratorData,
+        limit: Limit
+    ) -> some View {
+        if let resolved {
+            editor(resolved, snapshot: snapshot, limit: limit)
+                .frame(width: w - 4)
+                .padding(.horizontal, 2)
         } else {
             // Field absent for this model → grayed, uneditable.
             Text("—")
                 .font(.caption)
                 .foregroundStyle(.quaternary)
                 .frame(width: w, alignment: .center)
-                .padding(.horizontal, 2)
         }
     }
 
+    /// Values are read out of the borrowed `snapshot`; only the setters touch the binding (and so
+    /// only an actual edit pays for a read-modify-write of the whole terrain).
     @ViewBuilder
-    private func editor(_ cell: SpreadsheetCell, limit: Limit) -> some View {
-        let data = binding(limit)
+    private func editor(
+        _ cell: SpreadsheetCell,
+        snapshot: TkVoxelGeneratorData,
+        limit: Limit
+    ) -> some View {
         switch cell {
         case .double(let kp):
             SpreadsheetNumberField(
-                value: data.wrappedValue[keyPath: kp], isInt: false,
-                commit: { data.wrappedValue[keyPath: kp] = $0 }
+                value: snapshot[keyPath: kp], isInt: false,
+                commit: { [binding = binding(limit)] in binding.wrappedValue[keyPath: kp] = $0 }
             )
         case .int(let kp):
             SpreadsheetNumberField(
-                value: Double(data.wrappedValue[keyPath: kp]), isInt: true,
-                commit: { data.wrappedValue[keyPath: kp] = Int($0.rounded()) }
+                value: Double(snapshot[keyPath: kp]), isInt: true,
+                commit: { [binding = binding(limit)] in binding.wrappedValue[keyPath: kp] = Int($0.rounded()) }
             )
         case .bool(let kp):
+            let current = snapshot[keyPath: kp]
             Toggle("", isOn: Binding(
-                get: { data.wrappedValue[keyPath: kp] },
-                set: { data.wrappedValue[keyPath: kp] = $0 }
+                get: { current },
+                set: { [binding = binding(limit)] in binding.wrappedValue[keyPath: kp] = $0 }
             ))
             .labelsHidden()
         case .string(let kp):
+            let current = snapshot[keyPath: kp]
             TextField("", text: Binding(
-                get: { data.wrappedValue[keyPath: kp] },
-                set: { data.wrappedValue[keyPath: kp] = $0 }
+                get: { current },
+                set: { [binding = binding(limit)] in binding.wrappedValue[keyPath: kp] = $0 }
             ))
             .textFieldStyle(.roundedBorder)
         case .choice(let get, let set, let options):
+            let current = get(snapshot)
             Picker("", selection: Binding(
-                get: { get(data.wrappedValue) },
-                set: { newValue in var d = data.wrappedValue; set(&d, newValue); data.wrappedValue = d }
+                get: { current },
+                set: { [binding = binding(limit)] newValue in
+                    var d = binding.wrappedValue
+                    set(&d, newValue)
+                    binding.wrappedValue = d
+                }
             )) {
                 ForEach(options, id: \.self) { Text($0).tag($0) }
             }
             .labelsHidden()
-        }
-    }
-
-    private func width(_ col: SpreadsheetColumn) -> CGFloat {
-        switch col.kind {
-        case .bool: 56
-        case .int: 84
-        case .double: 92
-        case .string: 150
-        case .choice: 150
         }
     }
 
@@ -182,52 +284,107 @@ struct TerrainSpreadsheetView: View {
             .foregroundStyle(.secondary)
             .lineLimit(10)
             .frame(width: width, alignment: align)
-            .padding(.horizontal, 2)
     }
 
-    // MARK: - Column picker
+}
 
-    private var columnPicker: some View {
+/// The slide-out column picker.
+///
+/// Deliberately a plain `ScrollView` + `LazyVStack` — not a `List`. A `List` is AppKit-backed on
+/// macOS and brings table-view sizing into a hierarchy that is already fighting over width.
+struct SpreadsheetColumnSidebar: View {
+    let selection: SpreadsheetColumnSelection
+    let onClose: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Columns")
-                .font(.headline)
-                .padding([.horizontal, .top])
+            HStack {
+                Text("Columns").font(.headline)
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "sidebar.right")
+                }
+                .buttonStyle(.borderless)
+                .help("Hide column list")
+            }
+            .padding([.horizontal, .top])
+
             Text("Show or hide each field's Min & Max columns.")
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal)
-            Divider().padding(.vertical, 6)
+                .padding(.bottom, 6)
+
+            Divider()
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(TerrainSpreadsheet.groupOrder, id: \.self) { group in
-                        let cols = TerrainSpreadsheet.columns.filter { $0.group == group }
-                        if !cols.isEmpty {
-                            Text(group).font(.subheadline.weight(.semibold))
-                            ForEach(cols) { col in
-                                let colToggle = Toggle(col.title, isOn: Binding(
-                                    get: { visibleIDs.contains(col.id) },
-                                    set: { setVisible(col.id, $0) }
-                                ))
-#if os(macOS)
-                                colToggle.toggleStyle(.checkbox)
-#else
-                                colToggle
-#endif
-                            }
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(SpreadsheetColumnSelection.groups) { group in
+                        Text(group.id)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 10)
+
+                        ForEach(group.columns) { col in
+                            ColumnToggleRow(
+                                id: col.id,
+                                title: col.title,
+                                isOn: selection.isVisible(col.id),
+                                selection: selection
+                            )
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)
                 .padding(.bottom)
             }
         }
-        .frame(width: 320, height: 460)
+        .background(.background)
+        .overlay(alignment: .leading) { Divider() }
+        .shadow(color: .black.opacity(0.15), radius: 8, x: -2)
+    }
+}
+
+/// One checkbox in the column sidebar.
+///
+/// `.focusable(false)` is LOad-BEARING, not cosmetic. Every focusable view joins the window's
+/// key-view (tab) loop, and AppKit rebuilds that loop from the toolbar during layout
+/// (`NSToolbarView._computeToolbarItemKeyboardLoop` -> `NSView._setDefaultKeyViewLoop`). With
+/// ~105 focusable rows added at once, that traversal pegged the main thread every display cycle
+/// and the whole app hard-locked the instant this panel opened. Verified by sampling: with the
+/// panel open the main thread went from 100% inside the key-view walk to 100% idle. The rows are
+/// still fully clickable — they just do not take keyboard focus.
+///
+/// Also deliberately not a `Toggle` with `.toggleStyle(.checkbox)`: measured ~100ms to render this
+/// list versus ~30ms for a plain button row, a cost paid on every render pass.
+///
+/// `Equatable` (and holding no closure, which would defeat it) lets SwiftUI skip rows whose
+/// state did not change.
+struct ColumnToggleRow: View, Equatable {
+    let id: String
+    let title: String
+    let isOn: Bool
+    let selection: SpreadsheetColumnSelection
+
+    static func == (lhs: ColumnToggleRow, rhs: ColumnToggleRow) -> Bool {
+        lhs.id == rhs.id && lhs.isOn == rhs.isOn
     }
 
-    private func setVisible(_ id: String, _ on: Bool) {
-        var ids = visibleIDs
-        if on { ids.insert(id) } else { ids.remove(id) }
-        // Keep persisted order stable (registry order) so it round-trips predictably.
-        visibleColumnsRaw = TerrainSpreadsheet.columns.map(\.id).filter { ids.contains($0) }.joined(separator: ",")
+    var body: some View {
+        Button {
+            selection.setVisible(id, !isOn)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
     }
 }
 

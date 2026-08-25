@@ -15,6 +15,7 @@ struct NoMansTerrainApp: App {
 
     init() {
         modelContainer = Self.makeContainer()
+        Self.migrateLegacySlots(in: modelContainer)
     }
 
     var body: some Scene {
@@ -44,6 +45,31 @@ struct NoMansTerrainApp: App {
             } catch {
                 fatalError("Failed to create ModelContainer after wiping the store: \(error)")
             }
+        }
+    }
+
+    /// Converts folder slots from the old inline-JSON / live-link storage to owning a single
+    /// referenced `TerrainSetting`. Idempotent and cheap once drained, so it just runs at launch.
+    ///
+    /// This is a *data* migration, not a schema one: the reference relationship was added
+    /// additively (optional), so the store still opens with SwiftData's lightweight migration and
+    /// no existing terrain is lost.
+    @MainActor
+    private static func migrateLegacySlots(in container: ModelContainer) {
+        let context = container.mainContext
+        guard let slots = try? context.fetch(FetchDescriptor<TerrainSlot>()) else { return }
+        var converted = 0
+        for slot in slots where slot.terrain == nil
+            && (slot.snapshotMinData != nil || slot.linkedTerrain != nil) {
+            slot.migrateLegacyStorageIfNeeded()
+            converted += 1
+        }
+        guard converted > 0 else { return }
+        do {
+            try context.save()
+            print("Migrated \(converted) folder slot(s) to referenced terrains.")
+        } catch {
+            print("Slot migration failed: \(error)")
         }
     }
 

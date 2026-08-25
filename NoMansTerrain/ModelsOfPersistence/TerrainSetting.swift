@@ -79,8 +79,15 @@ final class TerrainSetting {
     private var maxFeaturesData: Data
     private var maxCavesData: Data
 
-    /// Folder slots that link (live-reference) this terrain. Nullified when the terrain
-    /// is deleted, so those slots simply become empty.
+    /// Set when this terrain belongs to a folder slot rather than the sidebar library.
+    /// The sidebar filters on it so folder-owned terrains do not show up twice.
+    var owningSlot: TerrainSlot?
+
+    /// True when this terrain lives in the sidebar library.
+    var isLibraryTerrain: Bool { owningSlot == nil }
+
+    /// Legacy: slots that live-referenced this terrain before folders owned their copies.
+    /// Kept so existing stores open; `TerrainSlot.migrateLegacyStorageIfNeeded` drains it.
     @Relationship(deleteRule: .nullify, inverse: \TerrainSlot.linkedTerrain)
     var linkingSlots: [TerrainSlot] = []
 
@@ -113,6 +120,17 @@ final class TerrainSetting {
     var preset: TerrainPreset {
         get { Self.decode(presetData) }
         set { presetData = Self.encode(newValue) }
+    }
+
+    /// A fully independent duplicate — same values, no shared storage, not in any slot.
+    func makeCopy(named newName: String? = nil) -> TerrainSetting {
+        TerrainSetting(
+            name: newName ?? name,
+            preset: preset,
+            min: TerrainMin(min: sendableMin),
+            max: TerrainMax(max: sendableMax),
+            isCustom: isCustom
+        )
     }
 
     var sendableMin: TkVoxelGeneratorData {

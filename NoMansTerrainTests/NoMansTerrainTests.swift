@@ -507,7 +507,7 @@ struct NoMansTerrainTests {
         context.insert(folder)
         let s0 = TerrainSlot(presetOrder: 0); s0.folder = folder; context.insert(s0)
         let s1 = TerrainSlot(presetOrder: 1); s1.folder = folder; context.insert(s1)
-        s0.link(to: terrain)
+        s0.adopt(terrain.makeCopy())
         var snapMin = pair.min; snapMin.seaLevel = 99.0
         s1.setSnapshot(min: snapMin, max: pair.max, label: "Snap")
         try context.save()
@@ -515,16 +515,57 @@ struct NoMansTerrainTests {
         let fetched = try #require(try context.fetch(FetchDescriptor<TerrainSettingsFolder>()).first)
         let ordered = fetched.orderedSlots
         #expect(ordered.count == 2)
-        #expect(ordered[0].isLinked)
-        #expect(ordered[0].linkedTerrain?.name == "Linked")
-        #expect(ordered[0].linkedTerrain?.isCustom == true)
+        // Every filled slot is a reference to exactly one owned terrain.
+        #expect(ordered[0].terrain != nil)
+        #expect(ordered[0].displayLabel == "Linked")
         #expect(ordered[0].resolvedMin?.seaLevel == pair.min.seaLevel)
-        #expect(ordered[1].isSnapshot)
+        #expect(ordered[1].terrain != nil)
         #expect(ordered[1].resolvedMin?.seaLevel == 99.0)
+        // A folder-owned terrain is not a library item, so it stays out of the sidebar.
+        #expect(ordered[0].terrain?.isLibraryTerrain == false)
+        #expect(terrain.isLibraryTerrain)
     }
 
     @Test @MainActor
-    func deletingLinkedTerrainEmptiesItsSlots() async throws {
+    func folderSlotSnapshotStaysIndependentOfSidebarTerrain() async throws {
+        let preset = try #require(try await FileLoader().availablePresets().first)
+        let pair = try await FileLoader().loadTerrainPair(preset: preset)
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("indep-\(UUID().uuidString).store")
+        let container = try ModelContainer(
+            for: TerrainSetting.self, TerrainSettingsFolder.self, TerrainSlot.self,
+            configurations: ModelConfiguration(url: storeURL)
+        )
+        let context = container.mainContext
+
+        let setting = TerrainSetting(
+            name: "Src", preset: preset,
+            min: TerrainMin(min: pair.min), max: TerrainMax(max: pair.max), isCustom: true
+        )
+        context.insert(setting)
+        let folder = TerrainSettingsFolder(name: "F"); context.insert(folder)
+        let slot = TerrainSlot(presetOrder: 0); slot.folder = folder; context.insert(slot)
+
+        // "Copy" the sidebar terrain into the slot as an independent snapshot (what drag-in does).
+        slot.setSnapshot(min: setting.sendableMin, max: setting.sendableMax, label: setting.name)
+        let slotSea = try #require(slot.resolvedMin?.seaLevel)
+        #expect(slotSea == pair.min.seaLevel)
+
+        // Editing the SIDEBAR terrain must NOT change the folder slot.
+        var edited = setting.sendableMin; edited.seaLevel = slotSea + 500
+        setting.replaceAllSections(min: edited, max: setting.sendableMax)
+        #expect(slot.resolvedMin?.seaLevel == slotSea)
+
+        // Editing the FOLDER slot must NOT change the sidebar terrain.
+        let settingSea = setting.sendableMin.seaLevel
+        var slotEdit = try #require(slot.resolvedMin); slotEdit.seaLevel = slotSea + 1234
+        slot.setSnapshot(min: slotEdit, max: try #require(slot.resolvedMax), label: setting.name)
+        #expect(setting.sendableMin.seaLevel == settingSea)
+        #expect(slot.resolvedMin?.seaLevel == slotSea + 1234)
+    }
+
+    @Test @MainActor
+    func deletingLibraryTerrainLeavesTheFolderCopyIntact() async throws {
         let preset = try #require(try await FileLoader().availablePresets().first)
         let pair = try await FileLoader().loadTerrainPair(preset: preset)
         let container = try makeContainer()
@@ -535,13 +576,49 @@ struct NoMansTerrainTests {
         let folder = TerrainSettingsFolder(name: "Set")
         context.insert(folder)
         let slot = TerrainSlot(presetOrder: 0); slot.folder = folder; context.insert(slot)
-        slot.link(to: terrain)
+        slot.adopt(terrain.makeCopy())
         try context.save()
         #expect(slot.isFilled)
 
+        // The folder owns its own copy, so deleting the library terrain leaves it untouched.
         context.delete(terrain)
         try context.save()
-        #expect(!slot.isFilled)
+        #expect(slot.isFilled)
+        #expect(slot.resolvedMin?.seaLevel == pair.min.seaLevel)
+    }
+
+    /// A store written by the old design (whole-terrain JSON inlined on the slot) must come
+    /// forward to the reference model with its values intact.
+    @Test @MainActor
+    func legacySlotSnapshotMigratesToAReferencedTerrain() async throws {
+        let preset = try #require(try await FileLoader().availablePresets().first)
+        let pair = try await FileLoader().loadTerrainPair(preset: preset)
+        let container = try makeContainer()
+        let context = container.mainContext
+
+        let folder = TerrainSettingsFolder(name: "Legacy")
+        context.insert(folder)
+        let slot = TerrainSlot(presetOrder: 3); slot.folder = folder; context.insert(slot)
+
+        // Hand-write the legacy storage the way the old code did.
+        var legacyMin = pair.min; legacyMin.seaLevel = 4242
+        slot.snapshotMinData = try JSONEncoder().encode(legacyMin)
+        slot.snapshotMaxData = try JSONEncoder().encode(pair.max)
+        slot.label = "Old Slot"
+        try context.save()
+        #expect(slot.terrain == nil)
+
+        slot.migrateLegacyStorageIfNeeded()
+        try context.save()
+
+        #expect(slot.terrain != nil)
+        #expect(slot.displayLabel == "Old Slot")
+        #expect(slot.resolvedMin?.seaLevel == 4242)
+        #expect(slot.snapshotMinData == nil)   // legacy storage drained
+        #expect(slot.snapshotMaxData == nil)
+        // Running it again must not duplicate or clobber anything.
+        slot.migrateLegacyStorageIfNeeded()
+        #expect(slot.resolvedMin?.seaLevel == 4242)
     }
 
     @Test @MainActor

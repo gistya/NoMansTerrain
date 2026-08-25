@@ -88,17 +88,23 @@ struct TerrainEditorDetailView: View {
     @State private var session: TerrainEditorSession
     let catalog: TerrainLimitsCatalog
     var existingSetting: TerrainSetting?
+    /// Alternate autosave destination: when set (and `existingSetting` is nil), autosave writes
+    /// the current Min/Max here instead of to a sidebar `TerrainSetting`. Used to edit a folder
+    /// slot's snapshot in place, so folder edits never touch the sidebar library (and vice versa).
+    var slotSink: ((TkVoxelGeneratorData, TkVoxelGeneratorData) -> Void)?
 
     @State private var selectedSection: TerrainEditorSection = .general
 
     init(
         session: TerrainEditorSession,
         catalog: TerrainLimitsCatalog,
-        existingSetting: TerrainSetting? = nil
+        existingSetting: TerrainSetting? = nil,
+        slotSink: ((TkVoxelGeneratorData, TkVoxelGeneratorData) -> Void)? = nil
     ) {
         _session = State(initialValue: session)
         self.catalog = catalog
         self.existingSetting = existingSetting
+        self.slotSink = slotSink
     }
     @State private var exportURLs: [URL] = []
     @State private var showShareSheet = false
@@ -347,6 +353,17 @@ struct TerrainEditorDetailView: View {
     }
 
     private func commitAutosave() {
+        // Folder-slot editing: persist the whole Min/Max snapshot to the slot, not a setting.
+        if existingSetting == nil, let slotSink {
+            let curMin = session.minData
+            let curMax = session.maxData
+            slotSink(curMin, curMax)
+            session.lastPersistedMin = curMin
+            session.lastPersistedMax = curMax
+            session.isDirty = false
+            autosaveStatus = .saved
+            return
+        }
         guard let setting = existingSetting else { return }
         let name = session.name
         let preset = session.preset
