@@ -92,19 +92,37 @@ struct TerrainEditorDetailView: View {
     /// the current Min/Max here instead of to a sidebar `TerrainSetting`. Used to edit a folder
     /// slot's snapshot in place, so folder edits never touch the sidebar library (and vice versa).
     var slotSink: ((TkVoxelGeneratorData, TkVoxelGeneratorData) -> Void)?
+    /// A `TerrainSpreadsheet` row id to open on, e.g. `"grid.small"` — set when the editor is
+    /// entered by double-clicking a Compare All cell, so the field is already on screen.
+    private let reveal: String?
 
-    @State private var selectedSection: TerrainEditorSection = .general
+    @State private var selectedSection: TerrainEditorSection
 
     init(
         session: TerrainEditorSession,
         catalog: TerrainLimitsCatalog,
         existingSetting: TerrainSetting? = nil,
-        slotSink: ((TkVoxelGeneratorData, TkVoxelGeneratorData) -> Void)? = nil
+        slotSink: ((TkVoxelGeneratorData, TkVoxelGeneratorData) -> Void)? = nil,
+        reveal: String? = nil
     ) {
         _session = State(initialValue: session)
         self.catalog = catalog
         self.existingSetting = existingSetting
         self.slotSink = slotSink
+        self.reveal = reveal
+        _selectedSection = State(initialValue: Self.section(revealing: reveal) ?? .general)
+    }
+
+    /// Which section holds a given registry row. Nil for rows with no section (or no reveal),
+    /// which land on General as usual.
+    private static func section(revealing layerID: String?) -> TerrainEditorSection? {
+        switch layerID?.split(separator: ".", maxSplits: 1).first {
+        case "noise": .noiseLayers
+        case "grid": .gridLayers
+        case "feature": .features
+        case "cave": .caves
+        default: nil
+        }
     }
     @State private var exportURLs: [URL] = []
     @State private var showShareSheet = false
@@ -291,28 +309,32 @@ struct TerrainEditorDetailView: View {
                 minLayers: session.minDataBinding.nested(\.noiseLayers),
                 maxLayers: session.maxDataBinding.nested(\.noiseLayers),
                 globalMin: globalMin.noiseLayers,
-                globalMax: globalMax.noiseLayers
+                globalMax: globalMax.noiseLayers,
+                reveal: reveal
             )
         case .gridLayers:
             GridLayersTabbedEditor(
                 minLayers: session.minDataBinding.nested(\.gridLayers),
                 maxLayers: session.maxDataBinding.nested(\.gridLayers),
                 globalMin: globalMin.gridLayers,
-                globalMax: globalMax.gridLayers
+                globalMax: globalMax.gridLayers,
+                reveal: reveal
             )
         case .features:
             FeaturesTabbedEditor(
                 minFeatures: session.minDataBinding.nested(\.features),
                 maxFeatures: session.maxDataBinding.nested(\.features),
                 globalMin: globalMin.features,
-                globalMax: globalMax.features
+                globalMax: globalMax.features,
+                reveal: reveal
             )
         case .caves:
             CavesTabbedEditor(
                 minCaves: session.minDataBinding.nested(\.caves),
                 maxCaves: session.maxDataBinding.nested(\.caves),
                 globalMin: globalMin.caves,
-                globalMax: globalMax.caves
+                globalMax: globalMax.caves,
+                reveal: reveal
             )
         case .regions:
             RegionMaskEditorView(session: session)

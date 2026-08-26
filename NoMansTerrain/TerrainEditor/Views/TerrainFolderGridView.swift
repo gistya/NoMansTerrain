@@ -35,6 +35,9 @@ struct TerrainFolderGridView: View {
     /// Showing the read-only "Compare All" sheet for this folder.
     @State private var showingCompare = false
     @State private var compareStore = CompareColumnStore()
+    /// Set when the editor is entered from a Compare All cell: the registry row id whose section
+    /// and tab the editor should open on. Cleared on any other way in.
+    @State private var revealLayerID: String?
 
     private struct PendingAssign: Identifiable {
         let order: Int
@@ -63,14 +66,26 @@ struct TerrainFolderGridView: View {
         // full-size, resizable editor with a back button and no navigation machinery.
         Group {
             if showingCompare {
-                FolderCompareView(folder: folder, store: compareStore) { showingCompare = false }
+                FolderCompareView(
+                    folder: folder,
+                    store: compareStore,
+                    onBack: { showingCompare = false },
+                    onOpen: openFromCompare
+                )
             } else if let target = editing, let terrain = slot(target.order)?.terrain {
-                SlotEditorView(terrain: terrain, catalog: catalog)
+                SlotEditorView(terrain: terrain, catalog: catalog, reveal: revealLayerID)
+                    .id("\(target.order)|\(revealLayerID ?? "")")
                     .environment(\.folderCompare, compareContext())
                     .toolbar {
                         ToolbarItem(placement: .navigation) {
-                            Button { editing = nil } label: { Label("Back", systemImage: "chevron.left") }
-                                .help("Back to \(folder.name)")
+                            Button {
+                                if revealLayerID != nil { showingCompare = true }
+                                revealLayerID = nil
+                                editing = nil
+                            } label: {
+                                Label("Back", systemImage: "chevron.left")
+                            }
+                            .help(revealLayerID != nil ? "Back to Compare All" : "Back to \(folder.name)")
                         }
                     }
             } else {
@@ -194,6 +209,13 @@ struct TerrainFolderGridView: View {
         return FolderCompareContext(slots: pairs, store: compareStore)
     }
 
+    /// Double-click in Compare All: open that slot's terrain, on the tab holding the field.
+    private func openFromCompare(_ order: Int, _ column: CompareColumn?) {
+        guard let slot = slot(order) else { return }
+        showingCompare = false
+        beginEditing(slot, reveal: column?.layerID)
+    }
+
     private func slot(_ order: Int) -> TerrainSlot? {
         folder.slots.first { $0.presetOrder == order }
     }
@@ -217,7 +239,8 @@ struct TerrainFolderGridView: View {
     /// there is something to edit; a legacy slot is migrated to an owned terrain first.
     ///
     /// Nothing is decoded here — the editor binds to the slot's `TerrainSetting` directly.
-    private func beginEditing(_ slot: TerrainSlot) {
+    private func beginEditing(_ slot: TerrainSlot, reveal: String? = nil) {
+        revealLayerID = reveal
         slot.migrateLegacyStorageIfNeeded()
         if !slot.isFilled {
             guard let gmin = catalog.globalMin, let gmax = catalog.globalMax else { return }
@@ -403,15 +426,23 @@ private struct TerrainSlotCell: View {
 private struct SlotEditorView: View {
     let terrain: TerrainSetting
     let catalog: TerrainLimitsCatalog
+    /// Registry row id to open on, when entered from a Compare All cell.
+    let reveal: String?
     @State private var session: TerrainEditorSession
 
-    init(terrain: TerrainSetting, catalog: TerrainLimitsCatalog) {
+    init(terrain: TerrainSetting, catalog: TerrainLimitsCatalog, reveal: String? = nil) {
         self.terrain = terrain
         self.catalog = catalog
+        self.reveal = reveal
         _session = State(initialValue: TerrainEditorSession.fromSetting(terrain))
     }
 
     var body: some View {
-        TerrainEditorDetailView(session: session, catalog: catalog, existingSetting: terrain)
+        TerrainEditorDetailView(
+            session: session,
+            catalog: catalog,
+            existingSetting: terrain,
+            reveal: reveal
+        )
     }
 }

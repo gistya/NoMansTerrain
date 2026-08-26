@@ -661,8 +661,8 @@ struct NoMansTerrainTests {
         a.gridLayers.small.active = true
         var b = pair.min
         b.gridLayers.small.active = false
-        #expect(TerrainCompare.value(of: column, in: a) == "Yes")
-        #expect(TerrainCompare.value(of: column, in: b) == "No")
+        #expect(TerrainCompare.value(of: column, in: a) == "✅")
+        #expect(TerrainCompare.value(of: column, in: b) == "❌")
 
         // Every slot agreeing ⇒ nothing to compare.
         let same = [TerrainCompare.SlotPair(name: "1", min: a, max: pair.max),
@@ -685,6 +685,39 @@ struct NoMansTerrainTests {
         // slopeGain is a noise-only field, so it does not exist on a feature layer.
         #expect(!TerrainCompare.isValid(CompareColumn(layerID: "feature.river", fieldID: "slopeGain")))
         #expect(CompareColumn(id: "malformed") == nil)
+    }
+
+    /// Double-clicking a Compare All cell opens the editor at the tab holding that field. The
+    /// routing is by row id, so every registry row must name a section the editor knows and a
+    /// leaf that some tab actually offers — otherwise the double-click silently lands on General.
+    ///
+    /// These leaves mirror the tab enums in TerrainTabbedEditors.swift. Adding a spreadsheet row
+    /// without adding its tab breaks this test, which is the point.
+    @Test
+    func everyCompareRowRoutesToAnEditorTab() {
+        let tabs: [String: Set<String>] = [
+            "noise": ["base", "hill", "mountain", "rock", "underWater", "texture", "elevation", "continent"],
+            "grid": ["small", "large", "heridium", "iridium", "copper", "nickel",
+                     "aluminium", "gold", "emeril"],
+            "feature": ["river", "crater", "arches", "archesSmall", "blobs", "blobsSmall", "substance"],
+            "cave": ["mouth", "tunnel"],
+        ]
+        for row in TerrainSpreadsheet.rows {
+            let parts = row.id.split(separator: ".", maxSplits: 1)
+            #expect(parts.count == 2, "row \(row.id) has no section prefix")
+            guard parts.count == 2, let leaves = tabs[String(parts[0])] else {
+                Issue.record("row \(row.id) is in no editor section")
+                continue
+            }
+            #expect(leaves.contains(String(parts[1])), "row \(row.id) has no editor tab")
+        }
+        // And nothing claims a tab that no row backs.
+        let rowIDs = Set(TerrainSpreadsheet.rows.map(\.id))
+        for (section, leaves) in tabs {
+            for leaf in leaves {
+                #expect(rowIDs.contains("\(section).\(leaf)"), "tab \(section).\(leaf) has no row")
+            }
+        }
     }
 
     @Test @MainActor

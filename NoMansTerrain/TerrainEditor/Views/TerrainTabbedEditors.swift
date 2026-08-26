@@ -1,6 +1,15 @@
 import NoMansTerrainCore
 import SwiftUI
 
+/// Splits a `TerrainSpreadsheet` row id like `"noise.mountain"` into its leaf when it belongs to
+/// `section`. Used to turn a Compare All column back into the tab that edits it.
+private func compareLeaf(_ layerID: String?, section: String) -> String? {
+    guard let layerID else { return nil }
+    let parts = layerID.split(separator: ".", maxSplits: 1)
+    guard parts.count == 2, parts[0] == section else { return nil }
+    return String(parts[1])
+}
+
 // MARK: - Noise Layers
 
 private enum NoiseLayerTab: String, CaseIterable, Identifiable {
@@ -11,6 +20,13 @@ private enum NoiseLayerTab: String, CaseIterable, Identifiable {
     /// The `TerrainSpreadsheet` row this tab edits, so its fields can name themselves for
     /// "Add to Compare". Raw values match the registry ids by construction.
     var compareLayerID: String { "noise.\(rawValue)" }
+
+    /// The tab that edits a given registry row, for Compare All's double-click-to-edit.
+    init?(revealing layerID: String?) {
+        guard let leaf = compareLeaf(layerID, section: "noise"),
+              let tab = NoiseLayerTab(rawValue: leaf) else { return nil }
+        self = tab
+    }
 
     var title: String {
         switch self {
@@ -32,7 +48,21 @@ struct NoiseLayersTabbedEditor: View {
     let globalMin: NoiseLayers
     let globalMax: NoiseLayers
 
-    @State private var selectedTab: NoiseLayerTab = .base
+    @State private var selectedTab: NoiseLayerTab
+
+    init(
+        minLayers: Binding<NoiseLayers>,
+        maxLayers: Binding<NoiseLayers>,
+        globalMin: NoiseLayers,
+        globalMax: NoiseLayers,
+        reveal: String? = nil
+    ) {
+        _minLayers = minLayers
+        _maxLayers = maxLayers
+        self.globalMin = globalMin
+        self.globalMax = globalMax
+        _selectedTab = State(initialValue: NoiseLayerTab(revealing: reveal) ?? .base)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -130,6 +160,18 @@ private enum GridLayerTab: String, CaseIterable, Identifiable {
     /// nil for `.resources`, which is a container tab — the inner resource picker supplies it.
     var compareLayerID: String? { self == .resources ? nil : "grid.\(rawValue)" }
 
+    /// A resource row (`grid.gold`) lives behind the Resources tab, so it reveals as `.resources`.
+    init?(revealing layerID: String?) {
+        guard let leaf = compareLeaf(layerID, section: "grid") else { return nil }
+        if let direct = GridLayerTab(rawValue: leaf), direct != .resources {
+            self = direct
+        } else if ResourceGridTab(rawValue: leaf) != nil {
+            self = .resources
+        } else {
+            return nil
+        }
+    }
+
     var title: String {
         switch self {
         case .small: "Small"
@@ -145,6 +187,12 @@ private enum ResourceGridTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     var compareLayerID: String { "grid.\(rawValue)" }
+
+    init?(revealing layerID: String?) {
+        guard let leaf = compareLeaf(layerID, section: "grid"),
+              let tab = ResourceGridTab(rawValue: leaf) else { return nil }
+        self = tab
+    }
 
     var title: String {
         switch self {
@@ -164,8 +212,24 @@ struct GridLayersTabbedEditor: View {
     @Binding var maxLayers: GridLayers
     let globalMin: GridLayers
     let globalMax: GridLayers
+    private let reveal: String?
 
-    @State private var selectedTab: GridLayerTab = .small
+    @State private var selectedTab: GridLayerTab
+
+    init(
+        minLayers: Binding<GridLayers>,
+        maxLayers: Binding<GridLayers>,
+        globalMin: GridLayers,
+        globalMax: GridLayers,
+        reveal: String? = nil
+    ) {
+        _minLayers = minLayers
+        _maxLayers = maxLayers
+        self.globalMin = globalMin
+        self.globalMax = globalMax
+        self.reveal = reveal
+        _selectedTab = State(initialValue: GridLayerTab(revealing: reveal) ?? .small)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -206,7 +270,8 @@ struct GridLayersTabbedEditor: View {
                 minLayers: $minLayers,
                 maxLayers: $maxLayers,
                 globalMin: globalMin,
-                globalMax: globalMax
+                globalMax: globalMax,
+                reveal: reveal
             )
         }
     }
@@ -218,7 +283,21 @@ private struct ResourcesGridTabbedEditor: View {
     let globalMin: GridLayers
     let globalMax: GridLayers
 
-    @State private var selectedResource: ResourceGridTab = .heridium
+    @State private var selectedResource: ResourceGridTab
+
+    init(
+        minLayers: Binding<GridLayers>,
+        maxLayers: Binding<GridLayers>,
+        globalMin: GridLayers,
+        globalMax: GridLayers,
+        reveal: String? = nil
+    ) {
+        _minLayers = minLayers
+        _maxLayers = maxLayers
+        self.globalMin = globalMin
+        self.globalMax = globalMax
+        _selectedResource = State(initialValue: ResourceGridTab(revealing: reveal) ?? .heridium)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -307,6 +386,12 @@ private enum FeatureTab: String, CaseIterable, Identifiable {
 
     var compareLayerID: String { "feature.\(rawValue)" }
 
+    init?(revealing layerID: String?) {
+        guard let leaf = compareLeaf(layerID, section: "feature"),
+              let tab = FeatureTab(rawValue: leaf) else { return nil }
+        self = tab
+    }
+
     var title: String {
         switch self {
         case .river: "River"
@@ -326,7 +411,21 @@ struct FeaturesTabbedEditor: View {
     let globalMin: Features
     let globalMax: Features
 
-    @State private var selectedTab: FeatureTab = .river
+    @State private var selectedTab: FeatureTab
+
+    init(
+        minFeatures: Binding<Features>,
+        maxFeatures: Binding<Features>,
+        globalMin: Features,
+        globalMax: Features,
+        reveal: String? = nil
+    ) {
+        _minFeatures = minFeatures
+        _maxFeatures = maxFeatures
+        self.globalMin = globalMin
+        self.globalMax = globalMax
+        _selectedTab = State(initialValue: FeatureTab(revealing: reveal) ?? .river)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -415,6 +514,12 @@ private enum CaveTab: String, CaseIterable, Identifiable {
 
     var compareLayerID: String { "cave.\(rawValue)" }
 
+    init?(revealing layerID: String?) {
+        guard let leaf = compareLeaf(layerID, section: "cave"),
+              let tab = CaveTab(rawValue: leaf) else { return nil }
+        self = tab
+    }
+
     var title: String {
         switch self {
         case .mouth: "Mouth"
@@ -429,7 +534,21 @@ struct CavesTabbedEditor: View {
     let globalMin: Caves
     let globalMax: Caves
 
-    @State private var selectedTab: CaveTab = .mouth
+    @State private var selectedTab: CaveTab
+
+    init(
+        minCaves: Binding<Caves>,
+        maxCaves: Binding<Caves>,
+        globalMin: Caves,
+        globalMax: Caves,
+        reveal: String? = nil
+    ) {
+        _minCaves = minCaves
+        _maxCaves = maxCaves
+        self.globalMin = globalMin
+        self.globalMax = globalMax
+        _selectedTab = State(initialValue: CaveTab(revealing: reveal) ?? .mouth)
+    }
 
     var body: some View {
         VStack(spacing: 0) {

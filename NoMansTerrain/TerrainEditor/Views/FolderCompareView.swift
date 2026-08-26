@@ -11,10 +11,14 @@ struct FolderCompareView: View {
     let store: CompareColumnStore
     /// Returns to the folder grid.
     let onBack: () -> Void
+    /// Double-clicking a cell opens that slot's terrain at the section and tab holding the field.
+    /// `column` is nil when the slot's name was double-clicked, meaning "just open it".
+    let onOpen: (Int, CompareColumn?) -> Void
 
     /// One rendered line: a slot's Min or Max file.
     private struct Row: Identifiable {
         let id: String
+        let slotOrder: Int
         let slotName: String
         let limit: String
         let data: TkVoxelGeneratorData
@@ -169,6 +173,9 @@ struct FolderCompareView: View {
                 }
                 .frame(height: rowHeight)
                 .background(rowBackgroundColor(isOffset: row.isOffset, category: row.category))
+                .contentShape(.rect)
+                .onTapGesture(count: 2) { onOpen(row.slotOrder, nil) }
+                .help("Double-click to open \(row.slotName)")
                 Divider()
             }
         }
@@ -186,6 +193,9 @@ struct FolderCompareView: View {
                             .lineLimit(1)
                             .frame(width: valueWidth, alignment: .trailing)
                             .padding(.horizontal, 4)
+                            .contentShape(.rect)
+                            .onTapGesture(count: 2) { onOpen(row.slotOrder, column) }
+                            .help("Double-click to edit \(TerrainCompare.qualifiedTitle(for: column)) in \(row.slotName)")
                     }
                 }
                 .frame(height: rowHeight)
@@ -245,9 +255,9 @@ struct FolderCompareView: View {
             guard let terrain = slot.terrain else { continue }
             isOffset.toggle()
             let name = "\(slot.preset?.displayName ?? "Slot \(slot.presetOrder + 1)") — \(terrain.name)"
-            built.append(Row(id: "\(slot.presetOrder)-min", slotName: name, limit: "Min",
+            built.append(Row(id: "\(slot.presetOrder)-min", slotOrder: slot.presetOrder, slotName: name, limit: "Min",
                              data: terrain.sendableMin, isMin: true, isOffset: isOffset))
-            built.append(Row(id: "\(slot.presetOrder)-max", slotName: name, limit: "Max",
+            built.append(Row(id: "\(slot.presetOrder)-max", slotOrder: slot.presetOrder, slotName: name, limit: "Max",
                              data: terrain.sendableMax, isMin: false, isOffset: isOffset))
         }
         rows = built
