@@ -153,6 +153,9 @@ private struct CommittingNumberField<Value: Equatable>: View {
 /// randomize, tab switches) immediately. Text fields commit on return/focus-loss.
 struct MinMaxDoubleField: View {
     let label: String
+    /// `TerrainSpreadsheet` column id for this field, enabling "Add to Compare" when the
+    /// terrain is being edited inside a folder. nil ⇒ the field can't be compared.
+    var compare: String? = nil
     @Binding var minValue: Double
     @Binding var maxValue: Double
     let range: ClosedRange<Double>
@@ -171,8 +174,14 @@ struct MinMaxDoubleField: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(label)
-                .font(.subheadline.weight(.medium))
+            HStack {
+                Text(label)
+                    .font(.subheadline.weight(.medium))
+                
+                Spacer()
+
+                if let compare { AddToCompareToggle(fieldID: compare) }
+            }
 
             HStack {
                 valueColumn(title: "Min File", isMinColumn: true)
@@ -266,6 +275,9 @@ struct MinMaxDoubleField: View {
 
 struct MinMaxIntField: View {
     let label: String
+    /// `TerrainSpreadsheet` column id for this field, enabling "Add to Compare" when the
+    /// terrain is being edited inside a folder. nil ⇒ the field can't be compared.
+    var compare: String? = nil
     @Binding var minValue: Int
     @Binding var maxValue: Int
     let range: ClosedRange<Int>
@@ -282,8 +294,12 @@ struct MinMaxIntField: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(label)
-                .font(.subheadline.weight(.medium))
+            HStack {
+                Text(label)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let compare { AddToCompareToggle(fieldID: compare) }
+            }
 
             HStack {
                 intColumn(title: "Min File", value: $minValue, isMinColumn: true)
@@ -357,13 +373,20 @@ struct MinMaxIntField: View {
 
 struct MinMaxBoolField: View {
     let label: String
+    /// `TerrainSpreadsheet` column id for this field, enabling "Add to Compare" when the
+    /// terrain is being edited inside a folder. nil ⇒ the field can't be compared.
+    var compare: String? = nil
     @Binding var minValue: Bool
     @Binding var maxValue: Bool
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(label)
-                .font(.subheadline.weight(.medium))
+            HStack {
+                Text(label)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let compare { AddToCompareToggle(fieldID: compare) }
+            }
             HStack {
                 Toggle("Min File", isOn: Binding(
                     get: { minValue },
@@ -388,12 +411,16 @@ struct MinMaxBoolField: View {
 struct MinMaxEnumField<T: Hashable & CaseIterable & RawRepresentable>: View
 where T.RawValue == String, T.AllCases: RandomAccessCollection {
     let label: String
+    /// `TerrainSpreadsheet` column id for this field, enabling "Add to Compare" when the
+    /// terrain is being edited inside a folder. nil ⇒ the field can't be compared.
+    var compare: String? = nil
     @Binding var minValue: T
     @Binding var maxValue: T
 
     var body: some View {
         MinMaxEnumPicker(
             label: label,
+            compare: compare,
             minValue: $minValue,
             maxValue: $maxValue,
             options: TerrainEnumOptions.sortedCases()
@@ -403,14 +430,19 @@ where T.RawValue == String, T.AllCases: RandomAccessCollection {
 
 struct MinMaxEnumPicker<T: Hashable & CaseIterable & RawRepresentable>: View where T.RawValue == String, T.AllCases: RandomAccessCollection {
     let label: String
+    var compare: String? = nil
     @Binding var minValue: T
     @Binding var maxValue: T
     let options: [T]
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(label)
-                .font(.subheadline.weight(.medium))
+            HStack {
+                Text(label)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let compare { AddToCompareToggle(fieldID: compare) }
+            }
             HStack {
                 Picker("Min File", selection: Binding(
                     get: { minValue },
@@ -450,13 +482,20 @@ struct MinMaxEnumPicker<T: Hashable & CaseIterable & RawRepresentable>: View whe
 
 struct MinMaxSeedField: View {
     let label: String
+    /// `TerrainSpreadsheet` column id for this field, enabling "Add to Compare" when the
+    /// terrain is being edited inside a folder. nil ⇒ the field can't be compared.
+    var compare: String? = nil
     @Binding var minSeed: BaseSeed
     @Binding var maxSeed: BaseSeed
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(label)
-                .font(.subheadline.weight(.medium))
+            HStack {
+                Text(label)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let compare { AddToCompareToggle(fieldID: compare) }
+            }
             HStack {
                 seedColumn(title: "Min File", seed: $minSeed, other: maxSeed, isMinColumn: true)
                 seedColumn(title: "Max File", seed: $maxSeed, other: minSeed, isMinColumn: false)

@@ -32,6 +32,9 @@ struct TerrainFolderGridView: View {
     @State private var editing: EditTarget?
     /// A pending drag-in awaiting the user's Move-vs-Copy choice.
     @State private var pendingAssign: PendingAssign?
+    /// Showing the read-only "Compare All" sheet for this folder.
+    @State private var showingCompare = false
+    @State private var compareStore = CompareColumnStore()
 
     private struct PendingAssign: Identifiable {
         let order: Int
@@ -59,8 +62,11 @@ struct TerrainFolderGridView: View {
         // per-display-cycle relayout of the whole window. A plain content swap gives the same
         // full-size, resizable editor with a back button and no navigation machinery.
         Group {
-            if let target = editing, let terrain = slot(target.order)?.terrain {
+            if showingCompare {
+                FolderCompareView(folder: folder, store: compareStore) { showingCompare = false }
+            } else if let target = editing, let terrain = slot(target.order)?.terrain {
                 SlotEditorView(terrain: terrain, catalog: catalog)
+                    .environment(\.folderCompare, compareContext())
                     .toolbar {
                         ToolbarItem(placement: .navigation) {
                             Button { editing = nil } label: { Label("Back", systemImage: "chevron.left") }
@@ -145,6 +151,13 @@ struct TerrainFolderGridView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem {
+            Button { showingCompare = true } label: {
+                Label("Compare All", systemImage: "tablecells")
+            }
+            .disabled(folder.filledCount == 0)
+            .help("Compare every slot's Min and Max files side by side")
+        }
+        ToolbarItem {
             Menu {
                 Button("Fill Empty with Random", systemImage: "dice") { fillEmpty(.random) }
                 Button("Fill Empty with Preset", systemImage: "mountain.2") { fillEmpty(.preset) }
@@ -169,6 +182,16 @@ struct TerrainFolderGridView: View {
     private func mutate(_ body: () -> Void) {
         body()
         try? modelContext.save()
+    }
+
+    /// Snapshot of the folder for the editor's "Add to Compare" checkboxes. Decoding every slot
+    /// is expensive, so this is built once per drill-in (and memoised inside the context).
+    private func compareContext() -> FolderCompareContext {
+        let pairs = folder.orderedSlots.compactMap { slot -> TerrainCompare.SlotPair? in
+            guard let terrain = slot.terrain else { return nil }
+            return TerrainCompare.SlotPair(name: terrain.name, min: terrain.sendableMin, max: terrain.sendableMax)
+        }
+        return FolderCompareContext(slots: pairs, store: compareStore)
     }
 
     private func slot(_ order: Int) -> TerrainSlot? {

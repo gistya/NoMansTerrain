@@ -621,6 +621,72 @@ struct NoMansTerrainTests {
         #expect(slot.resolvedMin?.seaLevel == 4242)
     }
 
+    // MARK: - Compare All
+
+    @Test
+    func compareDefaultColumnsAreGridSmallAndLargeIsActive() {
+        let columns = TerrainCompare.defaultColumnIDs.compactMap(CompareColumn.init(id:))
+        #expect(columns.count == 2)
+        #expect(columns.allSatisfy(TerrainCompare.isValid))
+        #expect(TerrainCompare.title(for: columns[0]) == "Small ▸ IsActive")
+        #expect(TerrainCompare.title(for: columns[1]) == "Large ▸ IsActive")
+        #expect(TerrainCompare.qualifiedTitle(for: columns[0]) == "Grid ▸ Small ▸ IsActive")
+    }
+
+    /// The editor reuses one content view for a layer and for its Turbulence / SuperFormula /
+    /// SuperPrimitive sub-sections; a scope prefix is what points those at the right columns.
+    @Test
+    func compareScopePrefixResolvesSubSectionColumns() {
+        let plain = CompareScope(layerID: "grid.small")
+        #expect(plain.column(for: "active").fieldID == "active")
+        #expect(TerrainCompare.isValid(plain.column(for: "active")))
+
+        let turb = CompareScope(layerID: "grid.small", prefix: "turb")
+        #expect(turb.column(for: "active").fieldID == "turbActive")
+        #expect(TerrainCompare.isValid(turb.column(for: "active")))
+        #expect(TerrainCompare.isValid(CompareScope(layerID: "grid.large", prefix: "sf1").column(for: "formM")))
+        #expect(TerrainCompare.isValid(CompareScope(layerID: "grid.large", prefix: "sp").column(for: "cornerRadiusXY")))
+
+        // Turbulence exists only on grid layers, so the same field is invalid on a noise layer.
+        #expect(!TerrainCompare.isValid(CompareScope(layerID: "noise.base", prefix: "turb").column(for: "active")))
+    }
+
+    @Test
+    func compareReadsValuesAndSpotsIdenticalFields() async throws {
+        let preset = try #require(try await FileLoader().availablePresets().first)
+        let pair = try await FileLoader().loadTerrainPair(preset: preset)
+        let column = try #require(CompareColumn(id: "grid.small|active"))
+
+        var a = pair.min
+        a.gridLayers.small.active = true
+        var b = pair.min
+        b.gridLayers.small.active = false
+        #expect(TerrainCompare.value(of: column, in: a) == "Yes")
+        #expect(TerrainCompare.value(of: column, in: b) == "No")
+
+        // Every slot agreeing ⇒ nothing to compare.
+        let same = [TerrainCompare.SlotPair(name: "1", min: a, max: pair.max),
+                    TerrainCompare.SlotPair(name: "2", min: a, max: pair.max)]
+        #expect(TerrainCompare.isIdenticalAcrossSlots(column, same))
+
+        // One slot differing ⇒ offerable.
+        let differing = [TerrainCompare.SlotPair(name: "1", min: a, max: pair.max),
+                         TerrainCompare.SlotPair(name: "2", min: b, max: pair.max)]
+        #expect(!TerrainCompare.isIdenticalAcrossSlots(column, differing))
+
+        // A single slot has nothing to differ from.
+        #expect(!TerrainCompare.isIdenticalAcrossSlots(column, [same[0]]))
+    }
+
+    /// A column addresses (layer × field); it must be rejected when that layer's model lacks it.
+    @Test
+    func compareRejectsFieldsAbsentFromALayersModel() {
+        #expect(TerrainCompare.isValid(CompareColumn(layerID: "noise.base", fieldID: "slopeGain")))
+        // slopeGain is a noise-only field, so it does not exist on a feature layer.
+        #expect(!TerrainCompare.isValid(CompareColumn(layerID: "feature.river", fieldID: "slopeGain")))
+        #expect(CompareColumn(id: "malformed") == nil)
+    }
+
     @Test @MainActor
     func folderExportEmitsGameOrderedSlots() async throws {
         let preset = try #require(try await FileLoader().availablePresets().first)

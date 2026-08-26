@@ -8,6 +8,10 @@ private enum NoiseLayerTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// The `TerrainSpreadsheet` row this tab edits, so its fields can name themselves for
+    /// "Add to Compare". Raw values match the registry ids by construction.
+    var compareLayerID: String { "noise.\(rawValue)" }
+
     var title: String {
         switch self {
         case .base: "Base"
@@ -41,6 +45,7 @@ struct NoiseLayersTabbedEditor: View {
             .padding()
 
             noiseLayerEditor(for: selectedTab)
+                .environment(\.compareScope, CompareScope(layerID: selectedTab.compareLayerID))
         }
     }
 
@@ -122,6 +127,9 @@ private enum GridLayerTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// nil for `.resources`, which is a container tab — the inner resource picker supplies it.
+    var compareLayerID: String? { self == .resources ? nil : "grid.\(rawValue)" }
+
     var title: String {
         switch self {
         case .small: "Small"
@@ -135,6 +143,8 @@ private enum ResourceGridTab: String, CaseIterable, Identifiable {
     case heridium, iridium, copper, nickel, aluminium, gold, emeril
 
     var id: String { rawValue }
+
+    var compareLayerID: String { "grid.\(rawValue)" }
 
     var title: String {
         switch self {
@@ -168,6 +178,7 @@ struct GridLayersTabbedEditor: View {
             .padding()
 
             gridLayerEditor(for: selectedTab)
+                .environment(\.compareScope, selectedTab.compareLayerID.map { CompareScope(layerID: $0) })
         }
     }
 
@@ -220,6 +231,7 @@ private struct ResourcesGridTabbedEditor: View {
             .padding(.horizontal)
 
             resourceEditor(for: selectedResource)
+                .environment(\.compareScope, CompareScope(layerID: selectedResource.compareLayerID))
         }
     }
 
@@ -293,6 +305,8 @@ private enum FeatureTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var compareLayerID: String { "feature.\(rawValue)" }
+
     var title: String {
         switch self {
         case .river: "River"
@@ -325,6 +339,7 @@ struct FeaturesTabbedEditor: View {
             .padding(.horizontal)
 
             featureEditor(for: selectedTab)
+                .environment(\.compareScope, CompareScope(layerID: selectedTab.compareLayerID))
         }
     }
 
@@ -398,6 +413,8 @@ private enum CaveTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var compareLayerID: String { "cave.\(rawValue)" }
+
     var title: String {
         switch self {
         case .mouth: "Mouth"
@@ -425,6 +442,7 @@ struct CavesTabbedEditor: View {
             .padding()
 
             caveEditor(for: selectedTab)
+                .environment(\.compareScope, CompareScope(layerID: selectedTab.compareLayerID))
         }
     }
 
