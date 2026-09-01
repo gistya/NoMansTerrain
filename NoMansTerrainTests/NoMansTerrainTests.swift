@@ -720,6 +720,50 @@ struct NoMansTerrainTests {
         }
     }
 
+    /// Compare All sorts by any column. `Table`'s built-in sorting needs a key path, which a
+    /// runtime-chosen field cannot supply, so this comparator carries the whole behaviour.
+    @Test
+    func compareSortOrdersFieldsNumericallyAndReverses() async throws {
+        let preset = try #require(try await FileLoader().availablePresets().first)
+        let pair = try await FileLoader().loadTerrainPair(preset: preset)
+        let column = try #require(CompareColumn(id: "grid.small|minWidth"))
+
+        func row(_ name: String, _ width: Double, isMin: Bool = true) -> CompareRow {
+            var d = pair.min
+            d.gridLayers.small.minWidth = width
+            return CompareRow(id: "\(name)-\(width)", slotOrder: 0, slotName: name,
+                              limit: isMin ? "Min" : "Max", data: d, isMin: isMin, isOffset: false)
+        }
+
+        // 9 vs 10 is the case a plain string sort gets wrong.
+        let rows = [row("c", 10), row("a", 9), row("b", 100)]
+        let ascending = rows.sorted(using: [CompareRowSort(key: .field(column))])
+        #expect(ascending.map(\.slotName) == ["a", "c", "b"])
+
+        let descending = rows.sorted(using: [CompareRowSort(key: .field(column), order: .reverse)])
+        #expect(descending.map(\.slotName) == ["b", "c", "a"])
+    }
+
+    /// Sorting by slot must keep each slot's Min directly above its Max — they are a range, and
+    /// splitting them makes the sheet unreadable.
+    @Test
+    func compareSortBySlotKeepsMinAboveItsMax() async throws {
+        let preset = try #require(try await FileLoader().availablePresets().first)
+        let p = try await FileLoader().loadTerrainPair(preset: preset)
+
+        func row(_ name: String, isMin: Bool) -> CompareRow {
+            CompareRow(id: "\(name)-\(isMin)", slotOrder: 0, slotName: name,
+                       limit: isMin ? "Min" : "Max", data: isMin ? p.min : p.max,
+                       isMin: isMin, isOffset: false)
+        }
+
+        let rows = [row("Beta", isMin: false), row("Alpha", isMin: false),
+                    row("Beta", isMin: true), row("Alpha", isMin: true)]
+        let sorted = rows.sorted(using: [CompareRowSort(key: .slot)])
+        #expect(sorted.map { "\($0.slotName).\($0.limit)" }
+                == ["Alpha.Min", "Alpha.Max", "Beta.Min", "Beta.Max"])
+    }
+
     @Test @MainActor
     func folderExportEmitsGameOrderedSlots() async throws {
         let preset = try #require(try await FileLoader().availablePresets().first)
